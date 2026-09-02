@@ -1,13 +1,19 @@
-from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+import logging
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import ValidationError
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.models import PriceRecord
 from app.schemas import (
-    PriceRecordCreate,
+    PriceRecordSchema,
     PriceRecordResponse,
     CommodityAveragePriceResponse,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/records", tags=["Records"])
 
@@ -18,16 +24,53 @@ router = APIRouter(prefix="/records", tags=["Records"])
     summary="Ingest batch price records",
 )
 def create_records(
-    records: List[PriceRecordCreate],
+    records: List[Dict[str, Any]],
     db: Session = Depends(get_db),
 ):
     """
-    Ingest a list of commodity price records.
-    
-    TODO: Add validation, business rules, idempotency/upsert or transaction handling here.
+    Ingest a batch of commodity price records with row-level validation
+    and idempotent PostgreSQL insertion.
     """
-    # Placeholder: Core ingestion logic will go here
-    return {"message": f"Received {len(records)} records for processing."}
+    accepted_records: List[Dict[str, Any]] = []
+    rejected_records: List[Dict[str, Any]] = []
+
+    # 1. Validation Loop: validate each record independently
+    for index, raw_record in enumerate(records):
+        try:
+            validated = PriceRecordSchema.model_validate(raw_record)
+            accepted_records.append(validated.model_dump())
+        except ValidationError as exc:
+            rejected_records.append({
+                "index": index,
+                "record": raw_record,
+                "errors": exc.errors(),
+            })
+
+    # 2. Database Execution & Idempotency
+    # If there are accepted records, insert them using PostgreSQL ON CONFLICT DO NOTHING
+    if accepted_records:
+        stmt = insert(PriceRecord).values(accepted_records)
+        stmt = stmt.on_conflict_do_nothing(
+            index_elements=["commodity", "source", "date"]
+        )
+
+        try:
+            db.execute(stmt)
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.exception("Database error occurred during batch ingestion: %s", exc)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="A database error occurred while processing the batch. The transaction was rolled back.",
+            ) from exc
+
+    return {
+        "total_received": len(records),
+        "accepted_count": len(accepted_records),
+        "rejected_count": len(rejected_records),
+        "rejected_records": rejected_records,
+    }
 
 
 @router.get(

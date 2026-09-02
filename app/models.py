@@ -1,15 +1,15 @@
-from sqlalchemy import Column, Integer, String, Numeric, Date, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Float, Date, UniqueConstraint
 from app.db import Base
 
 
 class PriceRecord(Base):
     __tablename__ = "price_records"
 
-    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    commodity = Column(String, nullable=False, index=True)
-    source = Column(String, nullable=False, index=True)
-    date = Column(Date, nullable=False, index=True)
-    price = Column(Numeric(precision=12, scale=4), nullable=False)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    commodity = Column(String, nullable=False)
+    source = Column(String, nullable=False)
+    date = Column(Date, nullable=False)
+    price = Column(Float, nullable=False)
     unit = Column(String, nullable=False)
 
     __table_args__ = (
