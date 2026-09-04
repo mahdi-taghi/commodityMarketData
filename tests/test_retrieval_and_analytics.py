@@ -159,3 +159,58 @@ def test_get_commodity_average_price_filter_matches_none():
     response = client.get("/records/copper/average?start_date=2020-01-01&end_date=2020-01-10")
     assert response.status_code == 404
     assert "No matching records found" in response.json()["detail"]
+
+
+# ============================================================================
+# Duplicate Prevention & Idempotency Integration Tests
+# ============================================================================
+
+def test_ingestion_with_duplicate_input_in_same_batch():
+    """
+    Submitting a batch containing duplicate records (same commodity, source, date)
+    must succeed idempotently and persist only one unique record in the database.
+    """
+    payload = [
+        {"commodity": "Iron Ore", "source": "Source-A", "date": "2026-08-25", "price": 102.5, "unit": "USD/ton"},
+        {"commodity": "Iron Ore", "source": "Source-A", "date": "2026-08-25", "price": 102.5, "unit": "USD/ton"},
+    ]
+    response = client.post("/records/", json=payload)
+    assert response.status_code == 201
+    data = response.json()
+    assert data["total_received"] == 2
+    assert data["accepted_count"] == 2
+    assert data["rejected_records"] == []
+
+    # Verify database persistence: exactly 1 record stored
+    db = TestingSessionLocal()
+    records = db.query(PriceRecord).filter(PriceRecord.commodity == "iron ore").all()
+    assert len(records) == 1
+    assert records[0].price == 102.5
+    db.close()
+
+
+def test_submitting_same_data_more_than_once_is_idempotent():
+    """
+    Submitting identical data multiple times across separate requests must not create
+    duplicate rows and must maintain database consistency.
+    """
+    payload = [
+        {"commodity": "Zinc", "source": "LME", "date": "2026-08-28", "price": 2850.0, "unit": "USD/ton"}
+    ]
+
+    # First submission
+    res1 = client.post("/records/", json=payload)
+    assert res1.status_code == 201
+
+    db = TestingSessionLocal()
+    count1 = db.query(PriceRecord).filter(PriceRecord.commodity == "zinc").count()
+    assert count1 == 1
+
+    # Second submission (identical data)
+    res2 = client.post("/records/", json=payload)
+    assert res2.status_code == 201
+
+    count2 = db.query(PriceRecord).filter(PriceRecord.commodity == "zinc").count()
+    assert count2 == 1  # No duplicate record created
+    db.close()
+
