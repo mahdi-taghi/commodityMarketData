@@ -2,6 +2,7 @@ import logging
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import ValidationError
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -85,11 +86,31 @@ def get_commodity_records(
 ):
     """
     Retrieve price records for a specific commodity.
-    
-    TODO: Add filtering (e.g., date ranges, pagination) and query logic here.
+    Normalizes the commodity search term to match stored records.
+    Optionally filters by source.
     """
-    # Placeholder: Core query logic will go here
-    return []
+    # 1. Search Input Normalization
+    normalized_commodity = commodity.strip().lower()
+
+    stmt = (
+        select(PriceRecord)
+        .where(PriceRecord.commodity == normalized_commodity)
+        .order_by(PriceRecord.date.asc())
+    )
+
+    if source is not None:
+        stmt = stmt.where(PriceRecord.source == source.strip().lower())
+
+    records = db.scalars(stmt).all()
+
+    # 2. 404 Error Handling: Commodity not found or no matching records
+    if not records:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Commodity '{normalized_commodity}' not found",
+        )
+
+    return records
 
 
 @router.get(
@@ -102,13 +123,30 @@ def get_commodity_average_price(
     db: Session = Depends(get_db),
 ):
     """
-    Calculate and return the average price for a specific commodity.
-    
-    TODO: Add aggregation logic and unit normalization checks here.
+    Calculate and return the average price for a specific commodity
+    using native PostgreSQL aggregation at the database engine level.
     """
-    # Placeholder: Core aggregation logic will go here
+    # 1. Search Input Normalization
+    normalized_commodity = commodity.strip().lower()
+
+    # 2. Database-Level Analytics (PostgreSQL): compute AVG and COUNT directly in DB
+    stmt = select(
+        func.avg(PriceRecord.price).label("average_price"),
+        func.count(PriceRecord.id).label("count"),
+    ).where(PriceRecord.commodity == normalized_commodity)
+
+    result = db.execute(stmt).one()
+    avg_price, count = result.average_price, result.count
+
+    # 3. 404 Error Handling: No records found (count is 0 or average is None)
+    if avg_price is None or count == 0:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Commodity '{normalized_commodity}' not found",
+        )
+
     return CommodityAveragePriceResponse(
-        commodity=commodity,
-        average_price=None,
-        count=0,
+        commodity=normalized_commodity,
+        average_price=round(float(avg_price), 2),
+        count=count,
     )
