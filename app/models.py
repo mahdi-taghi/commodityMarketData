@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Date, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Float, Date, UniqueConstraint, Index
 from app.db import Base
 
 
@@ -14,4 +14,5 @@ class PriceRecord(Base):
 
     __table_args__ = (
         UniqueConstraint("commodity", "source", "date", name="uq_commodity_source_date"),
+        Index("ix_commodity_date", "commodity", "date"),
     )
