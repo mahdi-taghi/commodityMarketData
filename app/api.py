@@ -1,15 +1,15 @@
 from datetime import date as dt_date
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, overload
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import Select
 
 from app.db import get_db
 from app.models import PriceRecord
 from app.schemas import (
-    PriceRecordSchema,
     PriceRecordResponse,
     CommodityAveragePriceResponse,
     BatchIngestionResponse,
@@ -19,6 +19,55 @@ from app.services import validate_records_batch
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/records", tags=["Records"])
+
+
+@overload
+def _normalize(value: str) -> str: ...
+@overload
+def _normalize(value: None) -> None: ...
+@overload
+def _normalize(value: Optional[str]) -> Optional[str]: ...
+def _normalize(value: Optional[str]) -> Optional[str]:
+    return value.strip().lower() if value is not None else None
+
+
+def _validate_date_range(start_date: Optional[dt_date], end_date: Optional[dt_date]) -> None:
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="start_date cannot be greater than end_date",
+        )
+
+
+def _ensure_commodity_exists(db: Session, normalized_commodity: str) -> None:
+    exists_stmt = (
+        select(PriceRecord.id)
+        .where(PriceRecord.commodity == normalized_commodity)
+        .limit(1)
+    )
+    if db.scalar(exists_stmt) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Commodity '{normalized_commodity}' not found",
+        )
+
+
+def _apply_filters(
+    query: Select,
+    source: Optional[str] = None,
+    unit: Optional[str] = None,
+    start_date: Optional[dt_date] = None,
+    end_date: Optional[dt_date] = None,
+) -> Select:
+    if source is not None:
+        query = query.where(PriceRecord.source == _normalize(source))
+    if unit is not None:
+        query = query.where(PriceRecord.unit == _normalize(unit))
+    if start_date is not None:
+        query = query.where(PriceRecord.date >= start_date)
+    if end_date is not None:
+        query = query.where(PriceRecord.date <= end_date)
+    return query
 
 
 @router.post(
@@ -90,40 +139,20 @@ def get_commodity_records(
     Returns 404 only if the commodity does not exist in the database.
     If the commodity exists but no records match the applied filters, returns an empty list [].
     """
-    if start_date and end_date and start_date > end_date:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="start_date cannot be greater than end_date",
-        )
+    _validate_date_range(start_date, end_date)
 
     # 1. Search Input Normalization
-    normalized_commodity = commodity.strip().lower()
+    normalized_commodity = _normalize(commodity)
 
     # 2. Check if commodity exists in database
-    exists_stmt = (
-        select(PriceRecord.id)
-        .where(PriceRecord.commodity == normalized_commodity)
-        .limit(1)
-    )
-    if db.scalar(exists_stmt) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Commodity '{normalized_commodity}' not found",
-        )
+    _ensure_commodity_exists(db, normalized_commodity)
 
     # 3. Query with filters
     stmt = (
         select(PriceRecord)
         .where(PriceRecord.commodity == normalized_commodity)
     )
-
-    if source is not None:
-        stmt = stmt.where(PriceRecord.source == source.strip().lower())
-    if start_date is not None:
-        stmt = stmt.where(PriceRecord.date >= start_date)
-    if end_date is not None:
-        stmt = stmt.where(PriceRecord.date <= end_date)
-
+    stmt = _apply_filters(stmt, source=source, start_date=start_date, end_date=end_date)
     stmt = stmt.order_by(PriceRecord.date.asc())
     records = db.scalars(stmt).all()
 
@@ -148,41 +177,22 @@ def get_commodity_average_price(
     using native PostgreSQL aggregation at the database engine level.
     Optionally filters by source, unit, and date range.
     """
-    if start_date and end_date and start_date > end_date:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="start_date cannot be greater than end_date",
-        )
+    _validate_date_range(start_date, end_date)
 
     # 1. Search Input Normalization
-    normalized_commodity = commodity.strip().lower()
+    normalized_commodity = _normalize(commodity)
 
     # 2. Check if commodity exists in database
-    exists_stmt = (
-        select(PriceRecord.id)
-        .where(PriceRecord.commodity == normalized_commodity)
-        .limit(1)
-    )
-    if db.scalar(exists_stmt) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Commodity '{normalized_commodity}' not found",
-        )
+    _ensure_commodity_exists(db, normalized_commodity)
 
     # 3. Database-Level Analytics: compute AVG and COUNT directly in DB with filters
     stmt = select(
         func.avg(PriceRecord.price).label("average_price"),
         func.count(PriceRecord.id).label("count"),
     ).where(PriceRecord.commodity == normalized_commodity)
-
-    if source is not None:
-        stmt = stmt.where(PriceRecord.source == source.strip().lower())
-    if unit is not None:
-        stmt = stmt.where(PriceRecord.unit == unit.strip().lower())
-    if start_date is not None:
-        stmt = stmt.where(PriceRecord.date >= start_date)
-    if end_date is not None:
-        stmt = stmt.where(PriceRecord.date <= end_date)
+    stmt = _apply_filters(
+        stmt, source=source, unit=unit, start_date=start_date, end_date=end_date
+    )
 
     result = db.execute(stmt).one()
     avg_price, count = result.average_price, result.count
@@ -195,16 +205,15 @@ def get_commodity_average_price(
         )
 
     # 5. Determine currency_or_unit in response
-    normalized_unit = unit.strip().lower() if unit else None
+    normalized_unit = _normalize(unit)
     if not normalized_unit:
         # Check if all matching records share the same unit
-        unit_query = select(PriceRecord.unit).where(PriceRecord.commodity == normalized_commodity)
-        if source is not None:
-            unit_query = unit_query.where(PriceRecord.source == source.strip().lower())
-        if start_date is not None:
-            unit_query = unit_query.where(PriceRecord.date >= start_date)
-        if end_date is not None:
-            unit_query = unit_query.where(PriceRecord.date <= end_date)
+        unit_query = select(PriceRecord.unit).where(
+            PriceRecord.commodity == normalized_commodity
+        )
+        unit_query = _apply_filters(
+            unit_query, source=source, start_date=start_date, end_date=end_date
+        )
 
         distinct_units = db.scalars(unit_query.distinct()).all()
         if len(distinct_units) == 1:
@@ -216,4 +225,5 @@ def get_commodity_average_price(
         currency_or_unit=normalized_unit,
         count=count,
     )
+
 
