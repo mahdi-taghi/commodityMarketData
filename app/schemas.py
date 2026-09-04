@@ -1,5 +1,5 @@
 from datetime import date as dt_date
-from typing import Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 
 
@@ -36,3 +36,18 @@ class CommodityAveragePriceResponse(BaseModel):
     average_price: Optional[float] = None
     currency_or_unit: Optional[str] = None
     count: int = 0
+
+
+class RejectedRecord(BaseModel):
+    record: Dict[str, Any] = Field(..., description="Raw record that failed validation")
+    reason: str = Field(..., description="Specific validation failure reason")
+
+
+class BatchIngestionResponse(BaseModel):
+    total_received: int = Field(..., description="Total number of records sent in the batch")
+    accepted_count: int = Field(..., description="Number of records successfully validated and inserted")
+    rejected_records: List[RejectedRecord] = Field(
+        default_factory=list,
+        description="List of rejected records along with their failure reasons",
+    )
+

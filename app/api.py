@@ -1,7 +1,6 @@
 import logging
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -12,7 +11,9 @@ from app.schemas import (
     PriceRecordSchema,
     PriceRecordResponse,
     CommodityAveragePriceResponse,
+    BatchIngestionResponse,
 )
+from app.services import validate_records_batch
 
 logger = logging.getLogger(__name__)
 
@@ -21,34 +22,26 @@ router = APIRouter(prefix="/records", tags=["Records"])
 
 @router.post(
     "/",
+    response_model=BatchIngestionResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Ingest batch price records",
 )
-def create_records(
-    records: List[Dict[str, Any]],
+def ingest_records(
+    payload: List[Dict[str, Any]],
     db: Session = Depends(get_db),
-):
+) -> BatchIngestionResponse:
     """
-    Ingest a batch of commodity price records with row-level validation
-    and idempotent PostgreSQL insertion.
-    """
-    accepted_records: List[Dict[str, Any]] = []
-    rejected_records: List[Dict[str, Any]] = []
+    Ingest a batch of commodity price records.
 
-    # 1. Validation Loop: validate each record independently
-    for index, raw_record in enumerate(records):
-        try:
-            validated = PriceRecordSchema.model_validate(raw_record)
-            accepted_records.append(validated.model_dump())
-        except ValidationError as exc:
-            rejected_records.append({
-                "index": index,
-                "record": raw_record,
-                "errors": exc.errors(),
-            })
+    1. Row-level validation using `validate_records_batch` to prevent 422 auto-rejection.
+    2. Idempotent bulk insertion with PostgreSQL ON CONFLICT DO NOTHING (First Writer Wins).
+    3. Strict transaction isolation: rolls back immediately on DB error to avoid partial saves.
+    4. Returns a detailed report of received, accepted, and rejected records.
+    """
+    # 1. Validation Helper: separate valid items from rejected ones
+    accepted_records, rejected_records = validate_records_batch(payload)
 
     # 2. Database Execution & Idempotency
-    # If there are accepted records, insert them using PostgreSQL ON CONFLICT DO NOTHING
     if accepted_records:
         stmt = insert(PriceRecord).values(accepted_records)
         stmt = stmt.on_conflict_do_nothing(
@@ -66,12 +59,15 @@ def create_records(
                 detail="A database error occurred while processing the batch. The transaction was rolled back.",
             ) from exc
 
-    return {
-        "total_received": len(records),
-        "accepted_count": len(accepted_records),
-        "rejected_count": len(rejected_records),
-        "rejected_records": rejected_records,
-    }
+    return BatchIngestionResponse(
+        total_received=len(payload),
+        accepted_count=len(accepted_records),
+        rejected_records=rejected_records,
+    )
+
+
+# Backward compatibility alias
+create_records = ingest_records
 
 
 @router.get(
