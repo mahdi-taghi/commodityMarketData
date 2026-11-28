@@ -92,6 +92,7 @@ def ingest_records(
     accepted_records, rejected_records = validate_records_batch(payload)
 
     # 2. Database Execution & Idempotency
+    inserted_count = 0
     if accepted_records:
         stmt = insert(PriceRecord).values(accepted_records)
         stmt = stmt.on_conflict_do_nothing(
@@ -99,7 +100,7 @@ def ingest_records(
         )
 
         try:
-            db.execute(stmt)
+            inserted_count = len(db.execute(stmt.returning(PriceRecord.id)).all())
             db.commit()
         except Exception as exc:
             db.rollback()
@@ -112,6 +113,7 @@ def ingest_records(
     return BatchIngestionResponse(
         total_received=len(payload),
         accepted_count=len(accepted_records),
+        inserted_count=inserted_count,
         rejected_records=rejected_records,
     )
 
@@ -185,45 +187,32 @@ def get_commodity_average_price(
     # 2. Check if commodity exists in database
     _ensure_commodity_exists(db, normalized_commodity)
 
-    # 3. Database-Level Analytics: compute AVG and COUNT directly in DB with filters
     stmt = select(
+        PriceRecord.unit,
         func.avg(PriceRecord.price).label("average_price"),
         func.count(PriceRecord.id).label("count"),
     ).where(PriceRecord.commodity == normalized_commodity)
     stmt = _apply_filters(
         stmt, source=source, unit=unit, start_date=start_date, end_date=end_date
     )
-
-    result = db.execute(stmt).one()
-    avg_price, count = result.average_price, result.count
-
-    # 4. If no records matched the filters
-    if avg_price is None or count == 0:
+    groups = db.execute(stmt.group_by(PriceRecord.unit).limit(2)).all()
+    if not groups:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No matching records found for commodity '{normalized_commodity}' with given filters",
         )
-
-    # 5. Determine currency_or_unit in response
-    normalized_unit = _normalize(unit)
-    if not normalized_unit:
-        # Check if all matching records share the same unit
-        unit_query = select(PriceRecord.unit).where(
-            PriceRecord.commodity == normalized_commodity
-        )
-        unit_query = _apply_filters(
-            unit_query, source=source, start_date=start_date, end_date=end_date
+    if len(groups) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Matching prices use multiple units. Specify the unit query parameter.",
         )
 
-        distinct_units = db.scalars(unit_query.distinct()).all()
-        if len(distinct_units) == 1:
-            normalized_unit = distinct_units[0]
-
+    result = groups[0]
     return CommodityAveragePriceResponse(
         commodity=normalized_commodity,
-        average_price=round(float(avg_price), 2),
-        currency_or_unit=normalized_unit,
-        count=count,
+        average_price=round(float(result.average_price), 2),
+        currency_or_unit=result.unit,
+        count=result.count,
     )
 
 

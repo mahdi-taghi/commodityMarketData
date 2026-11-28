@@ -105,14 +105,21 @@ def test_get_commodity_records_empty_result_when_commodity_exists():
     assert response.json() == []
 
 
-def test_get_commodity_average_price_overall():
+def test_get_commodity_average_price_requires_unit_for_mixed_units():
     response = client.get("/records/copper/average")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["commodity"] == "copper"
-    assert data["count"] == 4
-    # (100 + 110 + 120 + 130) / 4 = 115.0
-    assert data["average_price"] == 115.0
+    assert response.status_code == 400
+    assert "unit query parameter" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("price", ["Infinity", "-Infinity", "NaN", "1e999"])
+def test_ingestion_rejects_nonfinite_prices(price):
+    record = dict(commodity="tin", source="source-a", date="2026-08-15", unit="usd/ton")
+    response = client.post("/records/", json=[dict(record, price=price), dict(record, price=100)])
+    assert response.status_code == 201
+    report = response.json()
+    assert report["accepted_count"] == report["inserted_count"] == 1
+    assert report["rejected_records"][0]["record"]["price"] == price
+    assert client.get("/records/tin").json()[0]["price"] == 100
 
 
 def test_get_commodity_average_price_with_unit_filter():
@@ -178,6 +185,7 @@ def test_ingestion_with_duplicate_input_in_same_batch():
     assert response.status_code == 201
     data = response.json()
     assert data["total_received"] == 2
+    assert data["inserted_count"] == 1
     assert data["accepted_count"] == 2
     assert data["rejected_records"] == []
 
@@ -209,6 +217,8 @@ def test_submitting_same_data_more_than_once_is_idempotent():
     # Second submission (identical data)
     res2 = client.post("/records/", json=payload)
     assert res2.status_code == 201
+    assert res2.json()["accepted_count"] == 1
+    assert res2.json()["inserted_count"] == 0
 
     count2 = db.query(PriceRecord).filter(PriceRecord.commodity == "zinc").count()
     assert count2 == 1  # No duplicate record created

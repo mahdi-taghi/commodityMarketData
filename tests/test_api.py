@@ -312,10 +312,9 @@ class TestCommodityAnalytics:
         agg_result = MagicMock()
         agg_result.average_price = 115.456
         agg_result.count = 4
-        mock_db.execute.return_value.one.return_value = agg_result
+        mock_db.execute.return_value.all.return_value = [agg_result]
 
-        # 3. Mock distinct units lookup
-        mock_db.scalars.return_value.all.return_value = ["usd/ton"]
+        agg_result.unit = "usd/ton"
 
         response = client.get("/records/copper/average")
 
@@ -333,9 +332,10 @@ class TestCommodityAnalytics:
         mock_db.scalar.return_value = 1
 
         agg_result = MagicMock()
+        agg_result.unit = "usd/oz"
         agg_result.average_price = 2000.0
         agg_result.count = 2
-        mock_db.execute.return_value.one.return_value = agg_result
+        mock_db.execute.return_value.all.return_value = [agg_result]
 
         response = client.get("/records/gold/average?unit=usd/oz")
 
@@ -366,11 +366,7 @@ class TestCommodityAnalytics:
         # Commodity exists
         mock_db.scalar.return_value = 1
 
-        # Aggregation returns None / count 0
-        agg_result = MagicMock()
-        agg_result.average_price = None
-        agg_result.count = 0
-        mock_db.execute.return_value.one.return_value = agg_result
+        mock_db.execute.return_value.all.return_value = []
 
         response = client.get("/records/copper/average?start_date=2020-01-01&end_date=2020-01-31")
 

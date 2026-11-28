@@ -13,6 +13,7 @@ A lightweight, reliable service built with **Python**, **FastAPI**, and **Postgr
 - [Database Transactions & Consistency](#database-transactions--consistency)
 - [API Endpoints](#api-endpoints)
 - [How to Run the Project](#how-to-run-the-project)
+- [Try the API](#try-the-api)
 - [Running Tests](#running-tests)
 
 ---
@@ -124,14 +125,17 @@ commodityMarketData/
   {
     "total_received": 2,
     "accepted_count": 1,
+    "inserted_count": 1,
     "rejected_records": [
       {
-        "record": {"commodity": "", "price": -5},
-        "reason": "commodity: Field cannot be empty; price: Input should be greater than 0"
+        "record": {"commodity": "copper", "source": "feed", "date": "2026-08-25", "price": -5, "unit": "usd/ton"},
+        "reason": "price: Input should be greater than 0"
       }
     ]
   }
   ```
+
+The service accepts finite prices greater than zero. `accepted_count` includes every valid input row, including duplicates. `inserted_count` counts the new rows stored by this request.
 
 ### 2. Retrieve Commodity Records
 `GET /records/{commodity}`
@@ -146,7 +150,7 @@ commodityMarketData/
 `GET /records/{commodity}/average`
 - **Path Param**: `commodity` (e.g. `copper`)
 - **Query Params**:
-  - `unit` (optional): Pricing unit filter (e.g. `usd/ton`)
+  - `unit`: Pricing unit filter (e.g. `usd/ton`). If the matching rows span multiple units, the service returns HTTP 400 and asks for this filter.
   - `source` (optional): Filter by source
   - `start_date` / `end_date` (optional): Date range
 - **Response**:
@@ -190,7 +194,7 @@ pip install -r requirements.txt
 ### 3. Configure Database URL (Optional)
 The application defaults to:
 ```bash
-export DATABASE_URL="postgresql://postgres:postgrespassword@localhost:5432/commodity_db"
+export DATABASE_URL="postgresql+psycopg2://postgres:postgrespassword@localhost:5432/commodity_db"
 ```
 
 ### 4. Start the Application
@@ -201,6 +205,22 @@ uvicorn app.main:app --reload --port 8000
 - Alternative Docs (ReDoc): [http://localhost:8000/redoc](http://localhost:8000/redoc)
 
 ---
+
+## Try the API
+
+Run these commands against a fresh local database after starting the application.
+
+```bash
+curl -sS -X POST http://localhost:8000/records/ \
+  -H 'Content-Type: application/json' \
+  -d '[{"commodity":"Iron Ore","source":"Demo","date":"2026-08-25","price":102.5,"unit":"USD/ton"}]'
+# {"total_received":1,"accepted_count":1,"inserted_count":1,"rejected_records":[]}
+
+curl -sS 'http://localhost:8000/records/iron%20ore/average?unit=usd%2Fton'
+# {"commodity":"iron ore","average_price":102.5,"currency_or_unit":"usd/ton","count":1}
+```
+
+Repeat the POST to see `inserted_count` drop to zero.
 
 ## Running Tests
 

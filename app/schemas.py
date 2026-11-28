@@ -7,7 +7,7 @@ class PriceRecordSchema(BaseModel):
     commodity: str = Field(..., min_length=1, description="Commodity name")
     source: str = Field(..., min_length=1, description="Data source")
     date: dt_date = Field(..., description="Record date")
-    price: float = Field(..., gt=0, description="Price must be strictly greater than zero")
+    price: float = Field(..., gt=0, allow_inf_nan=False, description="Finite price strictly greater than zero")
     unit: str = Field(..., min_length=1, description="Pricing unit")
 
     model_config = ConfigDict(from_attributes=True)
@@ -45,7 +45,8 @@ class RejectedRecord(BaseModel):
 
 class BatchIngestionResponse(BaseModel):
     total_received: int = Field(..., description="Total number of records sent in the batch")
-    accepted_count: int = Field(..., description="Number of records successfully validated and inserted")
+    accepted_count: int = Field(..., description="Number of valid input records, including duplicates")
+    inserted_count: int = Field(..., description="Number of new records stored by this request")
     rejected_records: List[RejectedRecord] = Field(
         default_factory=list,
         description="List of rejected records along with their failure reasons",
