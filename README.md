@@ -2,6 +2,27 @@
 
 A lightweight, reliable service built with **Python**, **FastAPI**, and **PostgreSQL** to ingest, validate, store, query, and analyze commodity market price data.
 
+## Quick Start
+
+With Python 3.10+ and Docker Compose installed, run these commands from the repository root.
+
+```sh
+docker compose up -d
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+docker compose exec -T db pg_isready -h 127.0.0.1 -U postgres -d commodity_db &&
+  python -m uvicorn app.main:app --port 8000
+```
+
+If PostgreSQL is still starting, rerun the last command after it is ready. Then open [Swagger UI](http://localhost:8000/docs) or check the running API from a second terminal.
+
+```sh
+curl -fsS http://localhost:8000/health
+```
+
+See [Try the API](#try-the-api) for an example that stores and queries a price.
+
 ---
 
 ## Table of Contents
@@ -15,6 +36,7 @@ A lightweight, reliable service built with **Python**, **FastAPI**, and **Postgr
 - [How to Run the Project](#how-to-run-the-project)
 - [Try the API](#try-the-api)
 - [Running Tests](#running-tests)
+- [License](#license)
 
 ---
 
@@ -237,3 +259,7 @@ The test suite covers:
 - Native database aggregation for average price calculation
 - Duplicate input in the same batch
 - Submitting the same data multiple times (idempotency)
+
+## License
+
+[MIT](LICENSE)
